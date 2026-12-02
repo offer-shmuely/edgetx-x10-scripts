@@ -99,6 +99,7 @@ function M.indexRead()
     local index = string.find(data1, "\n")
     if index == nil then
         log("Index header could not be found, file: %s", M.idx_file_name)
+        io.close(hFile)
         return
     end
 
@@ -106,7 +107,8 @@ function M.indexRead()
     local api_ver = string.match(data1, "# api_ver=(%d*)")
     log("api_ver: %s", api_ver)
     if api_ver ~= "3" then
-        log("api_ver of index files is not updated (api_ver=%d)", api_ver)
+        log("api_ver of index files is not updated (api_ver=%s)", api_ver)
+        io.close(hFile)
         return
     end
 
@@ -132,6 +134,15 @@ function M.indexRead()
             --log("indexRead: index-line: %s", line)
             local values = m_utils.split(line)
 
+            -- skip corrupted index lines
+            local is_valid = #values >= 6
+                and tonumber(m_utils.trim(values[4])) ~= nil
+                and tonumber(m_utils.trim(values[5])) ~= nil
+                and tonumber(m_utils.trim(values[6])) ~= nil
+            if not is_valid then
+                log("indexRead: skipping malformed index line: %s", line)
+                is_index_have_deleted_files = true
+            else
             local file_name = m_utils.trim(values[1])
             local start_time = m_utils.trim(values[2])
             local end_time = m_utils.trim(values[3])
@@ -149,6 +160,7 @@ function M.indexRead()
             else
                 m_log.info("files_on_disk not exist: %s", file_name)
                 is_index_have_deleted_files = true
+            end
             end
         end
     end

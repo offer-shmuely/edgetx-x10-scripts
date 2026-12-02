@@ -56,19 +56,35 @@ local zoom_list_txt  = {"1x", "2x", "4x", "6x", "8x", "10x", "20x", "30x"}
 local zoom_list_scale = { 10 ,  20 ,  40 ,  60 ,  80 ,  100 ,  200 ,  300}
 local DEFAULT_ZOOM_IDX = 2
 
+local header_h = 35*lvSCALE
+local TIMELINE_H = 28*lvSCALE
+
 local graphConfig = {
     x_scrool = 0,
     center_pos = {x=0, y=0},
-    y_start = 40,
-    y_end = is800 and 430 or 230,
     xStep = 1,
+    window_start = 1, -- absolute valPos rendered at local x=0 (windowed rendering, see calc_graph_params)
+    window_span = 1,  -- number of valPos units covered by the rendered window
     zoom_level_idx = DEFAULT_ZOOM_IDX,
     zoom_level_txt = zoom_list_txt[DEFAULT_ZOOM_IDX],
     zoom_level_scale = zoom_list_scale[DEFAULT_ZOOM_IDX],
     reset_to_time = nil,
-    height = is800 and 400 or 200,
     needReLayout = false,
+    graph_area = {
+        x = 0,
+        y = header_h,
+        w = LCD_W,
+        h = LCD_H - header_h,
+    },
+    lines_area_offset = { -- relative to graph_area
+        x = 0, -- update later
+        y = 20*lvSCALE,
+        w = -1, -- update later
+        h = -1, -- update later
+    },
 }
+graphConfig.lines_area_offset.w=graphConfig.graph_area.w
+graphConfig.lines_area_offset.h=graphConfig.graph_area.h - graphConfig.lines_area_offset.y - TIMELINE_H - 0*lvSCALE
 
 local cursor_data = {
     cursor_x = LCD_W / 2,
@@ -84,7 +100,7 @@ local cursor_data = {
     -- is_dragging = false,
     labels_box = {
         dx = 40*lvSCALE, -- x + 40*lvSCALE,
-        y = 130*lvSCALE,
+        y = graphConfig.graph_area.y + 95*lvSCALE,
         w = 130*lvSCALE,
         h = 105*lvSCALE,
     }
@@ -93,10 +109,11 @@ local cursor_data = {
 
 
 graphConfig.valPos2x = function(valPos)
-    return (valPos - 1) * graphConfig.xStep
+    return (valPos - graphConfig.window_start) * graphConfig.xStep
 end
+
 graphConfig.x2valPos = function(x)
-    return math.floor(x / graphConfig.xStep) + 1
+    return math.floor(x / graphConfig.xStep) + graphConfig.window_start
 end
 
 local graphConfigSens = {
@@ -163,10 +180,50 @@ local function formatNumerCompressed(sensor, value)
     end
 end
 
+-- find total data length (use longest active sensor)
+local function get_data_count()
+    local data_count = 0
+    for i = 1, MAX_SENSORS do
+        if sens_data[i].isUsed() then
+            data_count = math.max(data_count, sens_data[i].valsCount())
+        end
+    end
+    return data_count
+end
+
+-- the underlying lvgl line widget silently stops drawing points past some native pixel-width
+-- limit well below LVGL's ~int16 coord range (measured ~8000px on a real long log - see chat) -
+-- so a single line can never span the whole file; render only a window of samples near the
+-- current scroll position instead, and shift that window as the user scrolls (rebase_window_if_needed)
+local MAX_LINE_PX = 8000
+
+-- recenter the rendering window (valPos units) on an absolute valPos, clamped to the data bounds
+local function set_window(center_valpos, data_count)
+    local half = math.floor(graphConfig.window_span / 2)
+    local start_v = math.floor(center_valpos - half)
+    local max_start = math.max(1, data_count - graphConfig.window_span + 1)
+    if start_v < 1 then start_v = 1 end
+    if start_v > max_start then start_v = max_start end
+    graphConfig.window_start = start_v
+end
+
 local function calc_graph_params()
     local minStep = 0.3
     local maxStep = 10
-    graphConfig.xStep = minStep + (graphConfig.zoom_level_scale - 1) * (maxStep - minStep) / 99
+
+    -- absolute valPos that must stay visible once xStep/window below are recomputed (uses the OLD scale/window)
+    local center_valpos = graphConfig.reset_to_time
+        and (graphConfig.reset_to_time * graphTimeBase)
+        or graphConfig.x2valPos(graphConfig.x_scrool + cursor_data.cursor_x)
+
+    -- interpolate by tier index (not raw zoom_level_scale) so xStep always spans exactly
+    -- [minStep, maxStep] across all tiers, whatever zoom_list_scale's numbers are (fixes
+    -- 20x/30x overshooting maxStep, since their scale values 200/300 don't fit the old /99 formula)
+    graphConfig.xStep = minStep + (graphConfig.zoom_level_idx - 1) * (maxStep - minStep) / (#zoom_list_txt - 1)
+
+    local data_count = get_data_count()
+    graphConfig.window_span = math.max(1, math.floor(MAX_LINE_PX / graphConfig.xStep))
+    set_window(center_valpos, data_count)
 end
 
 local function calc_graph_cursor()
@@ -186,13 +243,15 @@ local function calc_graph_cursor()
             goto continue -- poor man continue
         end
 
-        if sens_data[sensIdx].line_points[cursorValPos] == nil then
+        -- line_points is windowed (1-based, relative to graphConfig.window_start); translate the absolute valPos
+        local local_idx = cursorValPos - graphConfig.window_start + 1
+        if sens_data[sensIdx].line_points[local_idx] == nil then
             goto continue -- poor man continue
         end
 
         -- estimate the y between two points (linear interpolation)
-        local y0 = sens_data[sensIdx].line_points[cursorValPos][2]
-        local pt1 = sens_data[sensIdx].line_points[cursorValPos + 1]
+        local y0 = sens_data[sensIdx].line_points[local_idx][2]
+        local pt1 = sens_data[sensIdx].line_points[local_idx + 1]
         local c_y = pt1 and (y0 + cursorFrac * (pt1[2] - y0)) or y0
 
         -- estimate the value between two points (linear interpolation)
@@ -245,30 +304,30 @@ local function calc_timeline(graphConfig)
             tick_sec = tick_sec * 3
         end
     end
-    -- find total data length (use longest active sensor)
-    local data_count = 0
-    for i = 1, MAX_SENSORS do
-        if sens_data[i].isUsed() then
-            data_count = math.max(data_count, sens_data[i].valsCount())
-        end
-    end
-    -- fill marks for the entire graph
+    local data_count = get_data_count()
     timeline_marks = {}
     if px_per_sec <= 0 or graphTimeBase <= 0 or data_count <= 0 then return end
     local total_sec = data_count / graphTimeBase
     local MIN_LABEL_PX = 40 * lvSCALE
     local label_on_minor = (tick_sec * px_per_sec >= MIN_LABEL_PX)
-    local t = 0
-    local tick_idx = 0
-    while t <= total_sec + tick_sec do
+
+    -- only build ticks covering the currently rendered window; x is window-relative via valPos2x
+    -- (must match the line's own window - absolute tick positions across the whole file would hit
+    -- the same native pixel-width ceiling the line does, at high zoom on a long file)
+    local win_end_valpos = math.min(data_count, graphConfig.window_start + graphConfig.window_span - 1)
+    local win_start_sec = (graphConfig.window_start - 1) / graphTimeBase
+    local win_end_sec = math.min(total_sec, win_end_valpos / graphTimeBase)
+
+    local t = math.max(0, math.floor(win_start_sec / tick_sec) - 1) * tick_sec
+    while t <= win_end_sec + tick_sec do
+        local tick_idx = math.floor(t / tick_sec + 0.5)
         timeline_marks[#timeline_marks + 1] = {
-            x          = math.floor(t * px_per_sec),
+            x          = math.floor(graphConfig.valPos2x(t * graphTimeBase + 1)),
             t          = math.floor(t + 0.5),
             is_major   = (tick_idx % 3 == 0),
             show_label = (tick_idx % 3 == 0) or label_on_minor,
         }
         t = t + tick_sec
-        tick_idx = tick_idx + 1
     end
 end
 
@@ -287,6 +346,48 @@ local function calc_window_minmax(sensIdx)
     if w_min == math.huge then w_min = 0 end
     if w_max == -math.huge then w_max = 0 end
     return w_min, w_max
+end
+
+-- shift the rendering window when the live scroll position nears its edge, so more data can be
+-- reached without ever laying out a line wider than MAX_LINE_PX. x is adjusted by the same amount
+-- the window shifts, so the visible content doesn't jump.
+local function rebase_window_if_needed(x)
+    local data_count = get_data_count()
+    local content_px = graphConfig.window_span * graphConfig.xStep
+    -- margin is a fixed pixel distance from either true edge that triggers a rebase
+    local margin = LCD_W * 2
+    -- shift by half the window on every rebase - this MUST land well clear of both margins
+    -- (shift_px >> margin), or a right-edge shift lands inside the left-edge trigger zone and
+    -- immediately shifts back, ping-ponging every tick since scrollTo runs every frame regardless
+    -- of whether the user is actively scrolling
+    local shift_valpos = math.max(1, math.floor(graphConfig.window_span * 0.5))
+
+    if x < margin and graphConfig.window_start > 1 then
+        local new_start = math.max(1, graphConfig.window_start - shift_valpos)
+        local delta = graphConfig.window_start - new_start
+        if delta > 0 then
+            graphConfig.window_start = new_start
+            x = x + delta * graphConfig.xStep
+            for sensIdx = 1, MAX_SENSORS, 1 do
+                sens_data[sensIdx].calc_graph_line(graphConfig)
+            end
+            calc_timeline(graphConfig)
+        end
+    elseif (content_px - x - LCD_W) < margin and (graphConfig.window_start + graphConfig.window_span - 1) < data_count then
+        local max_start = math.max(1, data_count - graphConfig.window_span + 1)
+        local new_start = math.min(max_start, graphConfig.window_start + shift_valpos)
+        local delta = new_start - graphConfig.window_start
+        if delta > 0 then
+            graphConfig.window_start = new_start
+            x = x - delta * graphConfig.xStep
+            for sensIdx = 1, MAX_SENSORS, 1 do
+                sens_data[sensIdx].calc_graph_line(graphConfig)
+            end
+            calc_timeline(graphConfig)
+        end
+    end
+
+    return x
 end
 
 local function recalculateGraph()
@@ -316,17 +417,10 @@ function M.state_SHOW_GRAPH_INIT()
 
     recalculateGraph()
 
-    local header_h = 35*lvSCALE
-    local gArea_x = 50*lvSCALE
-    local gArea_y = header_h
-    local gArea_w = 400*lvSCALE
-    local gArea_h = LCD_H - gArea_y
-
     lvgl.clear()
 
     -- background
     lvgl.rectangle({x=0, y=0, w=LCD_W, h=LCD_H, color=BLACK, filled=true})
-    -- lvgl.image({x=0, y=0, w=LCD_W, h=LCD_H, file=APP_DIR.."/img/bg3.png", scrollDir=lvgl.SCROLL_OFF})
 
     -- header
     lvgl.rectangle({x= 0, y=0, w=LCD_W, h=header_h, color=GREY, filled=true,
@@ -381,18 +475,20 @@ function M.state_SHOW_GRAPH_INIT()
     })
 
 
-    bGraph = lvgl.box({x=0, y=gArea_y,w=LCD_W, h=gArea_h,
+    bGraph = nil -- drop the stale box from a previous build; scrollTo runs during lvgl.box() creation
+    bGraph = lvgl.box({x=graphConfig.graph_area.x, y=graphConfig.graph_area.y, w=graphConfig.graph_area.w, h=graphConfig.graph_area.h,
         scrollDir=lvgl.SCROLL_HOR,
         scrolled = function(x, y)
             -- scrolling occurs
             -- log("Scrolled: x,y=%sx%s", x,y)
-            -- graphConfig.x_scrool = x
+            graphConfig.x_scrool = x -- keep cursor/window-minmax reads live during drag (scrollTo only commits once per tick)
             calc_graph_cursor()
         end,
         scrollTo = function()
             -- if cursor_data.is_dragging then
             --     return cursor_data.last_non_scroll_x, cursor_data.last_non_scroll_y
             -- end
+            if not bGraph then return graphConfig.x_scrool, 0 end
             local x, y = bGraph:getScrollPos()
             graphConfig.center_pos.x = x
             graphConfig.center_pos.y = y
@@ -416,16 +512,22 @@ function M.state_SHOW_GRAPH_INIT()
                 log("scrollTo: reset_to_time: %s, cursor_x: %s, new_x: %s", t, cursor_data.cursor_x, x)
             end
 
+            if not graphConfig.needReLayout then
+                x = rebase_window_if_needed(x)
+            end
+
             graphConfig.x_scrool = x
             return x, y
         end
     })
 
+    -- lvgl.rectangle({x=graphConfig.graph_area.x, y=graphConfig.graph_area.y, w=graphConfig.graph_area.w, h=graphConfig.graph_area.h, color=YELLOW, filled=false})
+    -- bGraph:rectangle({x=graphConfig.lines_area_offset.x, y=graphConfig.lines_area_offset.y, w=graphConfig.lines_area_offset.w, h=graphConfig.lines_area_offset.h, color=GREEN, filled=false})
 
     -- timeline ticks & labels
+
     -- timeline
-    local TIMELINE_H = 28*lvSCALE
-    local TIMELINE_Y = LCD_H - TIMELINE_H
+    local TIMELINE_Y = graphConfig.graph_area.y + graphConfig.graph_area.h - TIMELINE_H +5*lvSCALE
 
     calc_timeline(graphConfig)
     local timeline_slot_count = #timeline_marks
@@ -436,9 +538,9 @@ function M.state_SHOW_GRAPH_INIT()
         bGraph:vline({
             pos=function()
                 local m = timeline_marks[slot]
-                if not m then return -9999, gArea_h - TIMELINE_H end
+                if not m then return -9999, TIMELINE_Y - 35*lvSCALE end
                 -- local tick_y = m.is_major and (gArea_h - TIMELINE_H + 2*lvSCALE) or (gArea_h - TIMELINE_H + 5*lvSCALE)
-                local tick_y = gArea_h - TIMELINE_H
+                local tick_y = TIMELINE_Y - 35*lvSCALE
                 return m.x, tick_y
             end,
             size=function()
@@ -453,9 +555,9 @@ function M.state_SHOW_GRAPH_INIT()
             pos=function()
                 local m = timeline_marks[slot]
                 if not m or not m.show_label then
-                    return -9999, gArea_h - TIMELINE_H
+                    return -9999, TIMELINE_Y - 32*lvSCALE
                 end
-                return m.x - 15*lvSCALE, gArea_h - 24*lvSCALE
+                return m.x - 15*lvSCALE, TIMELINE_Y - 34*lvSCALE
             end,
             text=function()
                 local m = timeline_marks[slot]
@@ -478,6 +580,7 @@ function M.state_SHOW_GRAPH_INIT()
         sens_data[sensIdx].build_ui_line(bGraph)
     end
 
+    -- cursor labels box
     lvgl.rectangle({
         pos=function() return cursor_data.cursor_x + cursor_data.labels_box.dx, cursor_data.labels_box.y end,
         w=cursor_data.labels_box.w, h=cursor_data.labels_box.h,
@@ -487,7 +590,7 @@ function M.state_SHOW_GRAPH_INIT()
 
     -- zoom level
     lvgl.label({color=WHITE, font=FS.FONT_8,
-        x=LCD_W-80*lvSCALE, y=gArea_y,
+        x=LCD_W-80*lvSCALE, y=graphConfig.graph_area.y,
         text=function()
             return string.format("Zoom: %s", graphConfig.zoom_level_txt)
         end,
@@ -497,14 +600,14 @@ function M.state_SHOW_GRAPH_INIT()
 
     -- cursor line
     local y_c_line = 20*lvSCALE
-    lvgl.vline({w=1*lvSCALE, h=gArea_h-y_c_line-20*lvSCALE, dashGap=5, dashWidth=5, color=WHITE,
-        pos=function() return cursor_data.cursor_x, gArea_y+y_c_line end,
+    lvgl.vline({w=1*lvSCALE, h=graphConfig.graph_area.h-y_c_line-20*lvSCALE, dashGap=5, dashWidth=5, color=WHITE,
+        pos=function() return cursor_data.cursor_x, graphConfig.graph_area.y+y_c_line end,
         visible=function() return cursor_data.visible end
     })
 
     -- cursor time
     lvgl.label({color=WHITE, font=FS.FONT_8,
-        pos=function() return cursor_data.cursor_x-17*lvSCALE, gArea_y end,
+        pos=function() return cursor_data.cursor_x-17*lvSCALE, graphConfig.graph_area.y end,
         text=function()
             local str_time = toDuration_tenths(cursor_data.cursor_time_sec)
             if cursor_data.cursor_time_sec < 3600 then
@@ -523,7 +626,7 @@ function M.state_SHOW_GRAPH_INIT()
         -- local valLabel_y = (sensIdx<=2) and 3*lvSCALE or gArea_h-30*lvSCALE
 
         local valLabel_x = cursor_data.cursor_x + 50*lvSCALE
-        local valLabel_y_base = gArea_y + 100*lvSCALE
+        local valLabel_y_base = graphConfig.graph_area.y + 100*lvSCALE
 
         if sens_data[sensIdx].isUsed() then
             lvgl.rectangle({
@@ -549,7 +652,7 @@ function M.state_SHOW_GRAPH_INIT()
             lvgl.line({
                 pts=function() return {
                     -- vline side
-                    {cursor_data.cursor_x, gArea_y + (sens_data[sensIdx].cursor_y or 0)},
+                    {cursor_data.cursor_x, graphConfig.graph_area.y + (sens_data[sensIdx].cursor_y or 0)},
                     -- label side
                     {cursor_data.cursor_x + 50*lvSCALE, valLabel_y_base + cursor_data.vals[sensIdx].rank * 25*lvSCALE + 12*lvSCALE}
                 }
@@ -561,7 +664,7 @@ function M.state_SHOW_GRAPH_INIT()
 
             lvgl.circle({
                 pos=function()
-                    return cursor_data.cursor_x, gArea_y + (sens_data[sensIdx].cursor_y or 0) -- vline side
+                    return cursor_data.cursor_x, graphConfig.graph_area.y + (sens_data[sensIdx].cursor_y or 0) -- vline side
                 end,
                 radius=4*lvSCALE,
                 color=graphConfigSens[sensIdx].color,
@@ -759,7 +862,11 @@ function M.state_SHOW_GRAPH(event, touchState)
 
     if graphConfig.needReLayout then
         if is_recalc_state then
-            recalculateGraph()
+            -- full rebuild (not just recalculateGraph()) so bGraph's native scrollable width
+            -- gets re-measured from the new, wider/narrower line content at the new zoom level
+            -- (build_ui_line/box creation only happen here, so a bare recalc leaves the old
+            -- scroll extent stuck at whatever zoom level bGraph was last (re)built at)
+            M.state_SHOW_GRAPH_INIT()
         else
             is_recalc_state = true
             return

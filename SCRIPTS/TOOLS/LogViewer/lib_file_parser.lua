@@ -69,6 +69,7 @@ function M.getFileDataInfo(fileName)
     local index = string.find(data1, "\n")
     if index == nil then
         log("Header could not be found, file: %s", fileName)
+        io.close(hFile)
         return nil, nil, nil, nil, nil, nil
     end
 
@@ -82,7 +83,7 @@ function M.getFileDataInfo(fileName)
     start_index = index
     io.seek(hFile, index)
 
-    -- stop after 2M (1000x2028)
+    -- stop after 4M (2000x2048)
     local sample_col_data = nil
     for i = 1, 2000 do
         --log("profiler: start")
@@ -94,6 +95,11 @@ function M.getFileDataInfo(fileName)
         if data2 == "" then
             -- done reading file
             io.close(hFile)
+
+            if start_time == nil then
+                log("parser:getFileDataInfo: no valid data lines, file: %s", fileName)
+                return nil, nil, nil, nil, nil, nil
+            end
 
             -- calculate data
             local first_time_sec = M.getTotalSeconds(start_time)
@@ -149,10 +155,12 @@ function M.getFileDataInfo(fileName)
             --log("getFileDataInfo2: line: %d", total_lines)
             local time = string.sub(line, 12, 19)
             --log("getFileDataInfo: %d. time: %s", total_lines, time)
-            if start_time == nil then
-                start_time = time
+            if string.match(time, "^%d%d:%d%d:%d%d$") then
+                if start_time == nil then
+                    start_time = time
+                end
+                end_time = time
             end
-            end_time = time
             --M.m_utils.timeProfilerAdd('in-line1', t2);
             local vals = M.m_utils.split(line) -- hot
             --M.m_utils.timeProfilerAdd('in-line2b');

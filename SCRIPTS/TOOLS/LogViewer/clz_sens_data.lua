@@ -116,7 +116,6 @@ function M.init(sensIdx, colId, columnName)
         or M.sensorName == "Vbec"
         or M.sensorName == "Vbat"
         or M.sensorName == "Cell"
-        or M.sensorName == "Cell"
         or M.sensorName == "cel1"
         or M.sensorName == "cel2"
         or M.sensorName == "cel3"
@@ -164,10 +163,8 @@ function M.addValFromLine(lineVals)
 
     local idx = #M.raw_values + 1
 
-    M.raw_values[idx] = tonumber(lineVals[M.colId])
-
-    -- log("addValFromLine(idx:%s, colId: %s, values: %s)", M.idx, M.colId, M.raw_values[idx])
-    assert(M.raw_values[idx] ~= nil, "addValFromLine: colId is nil")
+    -- missing/non-numeric cell: repeat previous value instead of aborting the whole load
+    M.raw_values[idx] = tonumber(lineVals[M.colId]) or M.raw_values[idx - 1] or 0
 
     -- table_explorer.print(M.raw_values, string.format("M.raw_values (%d)", idx))
 end
@@ -185,10 +182,19 @@ function M.calcMinMax()
         M.conversionProgress = M.conversionProgress + 1
         cnt = cnt + 1
 
+        if i == 1 then
+            -- seed from the first sample; the 9999/-9999 defaults break for values beyond that range
+            M.min = val
+            M.minpos = i
+            M.max = val
+            M.maxpos = i
+        end
+
         if val < M.min then
             M.min = val
             M.minpos = i
-        elseif val > M.max then
+        end
+        if val > M.max then
             M.max = val
             M.maxpos = i
         end
@@ -208,18 +214,25 @@ function M.calc_graph_line(graphConfig)
         return
     end
 
-    local yScale = (M.max - M.min) / graphConfig.height
+    local yScale = (M.max - M.min) / graphConfig.lines_area_offset.h
+
+    -- only render the currently windowed slice (1-based, relative), keeping the line under the
+    -- native lvgl line widget's real (much smaller than LVGL's int16 coord range) rendering limit
+    local start_i = math.max(1, graphConfig.window_start)
+    local end_i = math.min(#M.raw_values, graphConfig.window_start + graphConfig.window_span - 1)
 
     M.line_points = {}
-    for i = 1, #M.raw_values do
+    local local_idx = 0
+    for i = start_i, end_i do
+        local_idx = local_idx + 1
         local x1 = graphConfig.valPos2x(i)
-        local y = graphConfig.y_end - ((M.raw_values[i] - M.min) / yScale)
+        local y = graphConfig.lines_area_offset.y + graphConfig.lines_area_offset.h - ((M.raw_values[i] - M.min) / yScale)
         if M.min == M.max then
             y = M.empty_line_y
         end
 
-        y = math.min(math.max(y, graphConfig.y_start), graphConfig.y_end)
-        M.line_points[i] = {x1, y}
+        y = math.min(math.max(y, graphConfig.lines_area_offset.y), graphConfig.lines_area_offset.y + graphConfig.lines_area_offset.h)
+        M.line_points[local_idx] = {x1, y}
     end
 end
 

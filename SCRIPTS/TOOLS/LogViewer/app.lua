@@ -13,17 +13,6 @@
 ---- #                                                                       #
 ---- #########################################################################
 
-local args = {...}
-local APP_DIR = args[1]
-local m_log = args[2]
-local app_name = args[3]
-local m_utils = args[4]
-local m_tables = args[5]
-local m_lib_file_parser = args[6]
-local m_index_file = args[7]
-
-local M = {}
-
 -- This script display a log file as a graph
 -- Original Author: Herman Kruisman (RealTadango) (original version: https://raw.githubusercontent.com/RealTadango/FrSky/master/OpenTX/LView/LView.lua)
 -- Current Author: Offer Shmuely
@@ -35,7 +24,19 @@ local M = {}
 -- run the script ...
 -- send me the log file that will be created on: /SCRIPTS/TOOLS/LogViewer/app.log
 
-local app_ver = "2.7"
+local app_ver = "2.8"
+
+local args = {...}
+local APP_DIR = args[1]
+local m_log = args[2]
+local app_name = args[3]
+local m_utils = args[4]
+local m_tables = args[5]
+local m_lib_file_parser = args[6]
+local m_index_file = args[7]
+
+local M = {}
+
 
 local lvSCALE = lvgl.LCD_SCALE or 1
 local is800 = (LCD_W==800)
@@ -102,6 +103,9 @@ local STATE = {
 
     SHOW_GRAPH_INIT = 13,
     SHOW_GRAPH = 14,
+
+    NO_LOGS_INIT = 15,
+    NO_LOGS = 16,
 }
 
 local state = STATE.SPLASH_INIT
@@ -207,11 +211,14 @@ local function get_log_files_list()
     local log_files_list_today = {}
     local log_files_list_latest = {}
 
-    local cnt = 0
+    local log_files_sortable = {}
     for fn in dir("/LOGS") do
         --log("fn: %s", fn)
 
         local modelName, year, month, day, hour, min, sec = parse_file_name(fn)
+        if modelName == nil then
+            goto next_file
+        end
         local log_day = string.format("%s-%s-%s", year, month, day)
         local log_day_time = string.format("%s-%s-%s-%s-%s-%s", year, month, day, hour, min, sec)
 
@@ -221,14 +228,21 @@ local function get_log_files_list()
             log_files_list_today[#log_files_list_today+1] = fn
         end
 
-        cnt = cnt +1
-        if cnt <= 10 then
-            log_files_list_last_10[#log_files_list_last_10+1] = fn
-        end
+        log_files_sortable[#log_files_sortable+1] = {
+            file_name = fn,
+            sort_key = string.format("%04d%02d%02d%02d%02d%02d", tonumber(year), tonumber(month), tonumber(day), tonumber(hour), tonumber(min), tonumber(sec))
+        }
 
         if log_day_time==last_log_day_time then
             log_files_list_latest[#log_files_list_latest+1] = fn
         end
+        ::next_file::
+    end
+
+    -- dir() order is not chronological
+    table.sort(log_files_sortable, function(a, b) return a.sort_key > b.sort_key end)
+    for i = 1, math.min(10, #log_files_sortable) do
+        log_files_list_last_10[i] = log_files_sortable[i].file_name
     end
     -- m_tables.print(log_files_list_all, "log_files_list_all")
     -- m_tables.print(log_files_list_today, "log_files_list_today")
@@ -494,10 +508,62 @@ local function state_SPLASH(event, touchState)
     return 0
 end
 
+local function is_any_log_exist()
+    for fn in dir("/LOGS") do
+        if parse_file_name(fn) ~= nil then
+            return true
+        end
+    end
+    return false
+end
+
+local function state_NO_LOGS_INIT(event, touchState)
+    log("state_NO_LOGS_INIT: no logs in /LOGS")
+
+    -- next button re-checks the folder
+    local mainBox = build_ui_topbar(STATE.SPLASH_INIT, STATE.SELECT_INDEX_TYPE_INIT, nil, "")
+
+    local info_color = lcd.RGB(30, 150, 230)
+    local card_color = lcd.RGB(30, 34, 42)
+    local muted_color = lcd.RGB(150, 160, 175)
+    mainBox:build({
+        {type="rectangle", x=0, y=0, w=LCD_W, h=LCD_H, filled=true, color=BLACK},
+        {type="rectangle", x=20*lvSCALE, y=20*lvSCALE, w=LCD_W-40*lvSCALE, h=120*lvSCALE, rounded=16, filled=true, color=card_color},
+        {type="rectangle", x=44*lvSCALE, y=50*lvSCALE, w=56*lvSCALE, h=56*lvSCALE, rounded=28, filled=false, thickness=3, color=info_color},
+        {type="rectangle", x=69*lvSCALE, y=62*lvSCALE, w=6*lvSCALE, h=6*lvSCALE, rounded=3, filled=true, color=WHITE},
+        {type="rectangle", x=69*lvSCALE, y=73*lvSCALE, w=6*lvSCALE, h=20*lvSCALE, rounded=2, filled=true, color=WHITE},
+        {type="label", x=122*lvSCALE, y=44*lvSCALE, font=BOLD+FS.FONT_12, color=WHITE, text="No log exist in log folder"},
+        {type="label", x=122*lvSCALE, y=84*lvSCALE, font=FS.FONT_8, color=muted_color, text="Record a flight, then come back"},
+    })
+
+    state = STATE.NO_LOGS
+    return 0
+end
+
+local function state_NO_LOGS(event, touchState)
+    if event == EVT_VIRTUAL_PREV_PAGE then
+        state = STATE.SPLASH_INIT
+    elseif event == EVT_VIRTUAL_NEXT_PAGE then
+        state = STATE.SELECT_INDEX_TYPE_INIT
+    end
+    return 0
+end
+
 local function state_SELECT_INDEX_TYPE_INIT(event, touchState)
     log("state_SELECT_INDEX_TYPE_init()")
 
+    log_file_list_raw = {}
+    log_file_list_raw_idx = -1
+    filename = nil
+
+    if not is_any_log_exist() then
+        state = STATE.NO_LOGS_INIT
+        return 0
+    end
+    state = STATE.SELECT_INDEX_TYPE
+
     local mainBox = build_ui_topbar(STATE.SPLASH_INIT, STATE.INDEX_FILES_INIT, nil, "Indexing selection")
+
 
     mainBox:build({
         -- {type="label", x=10*lvSCALE, y=10*lvSCALE, text="Indexing selection"},
@@ -533,10 +599,6 @@ local function state_SELECT_INDEX_TYPE_INIT(event, touchState)
 
     })
 
-    log_file_list_raw = {}
-    log_file_list_raw_idx = -1
-    filename = nil
-    state = STATE.SELECT_INDEX_TYPE
     return 0
 end
 
@@ -566,7 +628,7 @@ local function state_INDEX_FILES_INIT(event, touchState)
             local current = log_file_list_raw_idx
             local total = #log_file_list_raw
             local pct = (total>0) and (current / total) or 0
-            log("buildUiProgress: %d / %d = %.2f", current, total, pct)
+            -- log("buildUiProgress: %d / %d = %.2f", current, total, pct)
             return pct
         end
     )
@@ -590,6 +652,10 @@ local function state_INDEX_FILES(event, touchState)
         log_file_list_raw = get_log_files_list()
         log_file_list_raw_idx = 0
         m_index_file.indexRead()
+        if #log_file_list_raw == 0 then
+            log("state_INDEX_FILES: no log files found")
+            state = STATE.SELECT_FILE_INIT
+        end
         return 0
     end
 
@@ -974,7 +1040,7 @@ local function state_READ_FILE_DATA_INIT(event, touchState)
             local current = lines
             local total = current_session.total_lines
             local pct = (total>0) and (current / total) or 0
-            log("buildUiProgress: %d / %d = %.2f", current, total, pct)
+            -- log("buildUiProgress: %d / %d = %.2f", current, total, pct)
             return pct
         end
     )
@@ -1073,6 +1139,11 @@ end
 
 local function state_READ_FILE_DATA(event, touchState)
     if event == EVT_VIRTUAL_EXIT or event == EVT_VIRTUAL_PREV_PAGE then
+        -- a stale open handle would make the next read resume mid-file
+        if hFile ~= nil then
+            io.close(hFile)
+            hFile = nil
+        end
         state = STATE.SELECT_SENSORS_INIT
         return 0
     end
@@ -1161,6 +1232,12 @@ function M.run(event, touchState)
     elseif state == STATE.SELECT_INDEX_TYPE_INIT then
         log("STATE.SELECT_INDEX_TYPE_INIT")
         return state_SELECT_INDEX_TYPE_INIT(event, touchState)
+
+    elseif state == STATE.NO_LOGS_INIT then
+        return state_NO_LOGS_INIT(event, touchState)
+
+    elseif state == STATE.NO_LOGS then
+        return state_NO_LOGS(event, touchState)
 
     elseif state == STATE.SELECT_INDEX_TYPE then
         -- log("STATE.state_SELECT_INDEX_TYPE")
