@@ -36,7 +36,7 @@ local m_log =   loadScript(ENGINE_FOLDER .. "/lib_log"  , "btd")(app_name, app_f
 local m_utils = loadScript(ENGINE_FOLDER .. "/lib_utils", "btd")(m_log, app_name, app_folder)
 
 -- better font names
-local FS={FONT_38=XXLSIZE,FONT_16=DBLSIZE,FONT_12=MIDSIZE,FONT_8=0,FONT_6=SMLSIZE}
+local FS={FONT_38=XXLSIZE,FONT_24=XLSIZE, FONT_16=DBLSIZE,FONT_12=MIDSIZE,FONT_8=0,FONT_6=SMLSIZE}
 
 local lvSCALE = lvgl.LCD_SCALE or 1
 local is800 = (LCD_W==800)
